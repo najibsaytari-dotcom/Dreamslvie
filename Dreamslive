@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="ar">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>تسجيل المسابقة — تحقق برقم الهاتف (OTP)</title>
+  <style>
+    body{font-family:system-ui,Segoe UI,Arial;max-width:760px;margin:2rem auto;padding:1rem;color:#111;background:#f7f9fc}
+    .card{background:#fff;border-radius:10px;padding:1.2rem;box-shadow:0 4px 12px rgba(10,20,40,0.06)}
+    h1{color:#0b66c3;margin-top:0}
+    label{display:block;margin-top:0.6rem}
+    input,button,select,textarea{padding:0.65rem;margin-top:0.35rem;width:100%;box-sizing:border-box;border:1px solid #dfe6ee;border-radius:6px}
+    .muted{font-size:0.9rem;color:#556}
+    .row{display:flex;gap:0.6rem}
+    .row .col{flex:1}
+    .consent{margin-top:0.6rem;font-size:0.95rem}
+    .btn{background:#0b66c3;color:#fff;border:0;padding:0.7rem;border-radius:8px;cursor:pointer}
+    .btn:disabled{opacity:0.6;cursor:not-allowed}
+    .notice{background:#fff3cd;border:1px solid #ffeeba;padding:0.8rem;margin-top:0.8rem;border-radius:6px}
+    .danger{background:#ffecec;border:1px solid #ffb3b3;color:#900;padding:0.8rem;margin-top:0.8rem;border-radius:6px}
+    .success{background:#e8f8f1;border:1px solid #bfead0;color:#046638;padding:0.8rem;margin-top:0.8rem;border-radius:6px}
+    .hidden{display:none}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>سجل لدخول سحب الجائزة</h1>
+    <p class="muted">املأ بياناتك وصِلِح للموافقة. سيتم إرسال رمز تحقق (OTP) إلى رقم هاتفك. لن نقوم بأي وصول إلى جهازك إلا بموافقتك الصريحة والمباشرة.</p>
+
+    <form id="regForm">
+      <label>الاسم الكامل
+        <input id="name" type="text" required placeholder="مثال: أحمد علي" />
+      </label>
+
+      <label>رقم الهاتف (صيغة دولية، مثال: +201234567890)
+        <input id="phone" type="tel" required placeholder="+20..." />
+      </label>
+
+      <label class="consent">
+        <input type="checkbox" id="agree" />
+        أوافق على <a href="#" target="_blank">شروط المسابقة</a> و<a href="#" target="_blank">سياسة الخصوصية</a>.
+      </label>
+
+      <label class="consent">
+        <input type="checkbox" id="allowSupport" />
+        أرغب اختياريًا في الحصول على دعم فني طوعي لاحقًا (سيُطلب مني موافقة منفصلة قبل أي مشاركة شاشة أو رمز).
+      </label>
+
+      <!-- reCAPTCHA container (Firebase uses it) -->
+      <div id="recaptcha-container"></div>
+
+      <div style="margin-top:0.8rem">
+        <button id="sendOtpBtn" type="button" class="btn">أرسل رمز التحقق (OTP)</button>
+      </div>
+    </form>
+
+    <div id="otpSection" class="hidden" style="margin-top:1rem">
+      <label>أدخل رمز التحقق (OTP) المرسل إلى هاتفك
+        <input id="otp" type="text" placeholder="رمز التحقق" />
+      </label>
+      <div style="margin-top:0.6rem">
+        <button id="verifyBtn" class="btn">تحقق و أكمل التسجيل</button>
+        <button id="resendBtn" class="btn" style="background:#4b5563;margin-top:8px">إعادة إرسال الرمز</button>
+      </div>
+    </div>
+
+    <div id="message" class="hidden"></div>
+
+    <div style="margin-top:1rem" class="muted">
+      <strong>ملاحظة أمان:</strong> لن نطلب منك أبداً كلمات المرور أو أكواد استرجاع حساسة. إن طلب أي ذلك من قبل أي شخص يُعد احتيالاً.
+    </div>
+  </div>
+
+  <!-- Firebase SDK (compat) -->
+  <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-firestore-compat.js"></script>
+
+  <script>
+    /**************************************************************************
+     * 1) ضع إعدادات Firebase هنا (احصل عليها من مشروع Firebase Console)
+     *    مثال:
+     *    const firebaseConfig = {
+     *      apiKey: "AIza....",
+     *      authDomain: "your-project.firebaseapp.com",
+     *      projectId: "your-project-id",
+     *      storageBucket: "your-project-id.appspot.com",
+     *      messagingSenderId: "1234567890",
+     *      appId: "1:123...:web:abc..."
+     *    };
+     **************************************************************************/
+    const firebaseConfig = {
+      apiKey: "YOUR_API_KEY",
+      authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
+      projectId: "YOUR_PROJECT_ID",
+      // ... استكمل البيانات كما في Console
+    };
+
+    // تهيئة Firebase
+    firebase.initializeApp(firebaseConfig);
+    const auth = firebase.auth();
+    const db = firebase.firestore();
+
+    // عناصر DOM
+    const sendOtpBtn = document.getElementById('sendOtpBtn');
+    const verifyBtn = document.getElementById('verifyBtn');
+    const resendBtn = document.getElementById('resendBtn');
+    const otpSection = document.getElementById('otpSection');
+    const messageBox = document.getElementById('message');
+
+    // إعداد reCAPTCHA (invisible)
+    window.recaptchaVerifier = new firebase.auth.RecaptchaVerifier('recaptcha-container', {
+      size: 'invisible'
+    });
+
+    let confirmationResult = null;
+    let lastPhone = null;
+
+    function showMessage(text, type='info') {
+      messageBox.classList.remove('hidden');
+      messageBox.innerText = text;
+      messageBox.className = ''; // reset classes
+      if(type === 'error') messageBox.classList.add('danger');
+      else if(type === 'success') messageBox.classList.add('success');
+      else messageBox.classList.add('notice');
+    }
+
+    sendOtpBtn.addEventListener('click', async () => {
+      const name = document.getElementById('name').value.trim();
+      const phone = document.getElementById('phone').value.trim();
+      const agree = document.getElementById('agree').checked;
+
+      if(!name || !phone) { showMessage('الرجاء إدخال الاسم ورقم الهاتف.', 'error'); return; }
+      if(!agree) { showMessage('يجب الموافقة على الشروط وسياسة الخصوصية قبل الإرسال.', 'error'); return; }
+
+      sendOtpBtn.disabled = true;
+      sendOtpBtn.innerText = 'جارٍ الإرسال...';
+
+      try {
+        const appVerifier = window.recaptchaVerifier;
+        confirmationResult = await auth.signInWithPhoneNumber(phone, appVerifier);
+        lastPhone = phone;
+        otpSection.classList.remove('hidden');
+        showMessage('تم إرسال رمز التحقق إلى رقمك. أدخله هنا لإكمال التسجيل.', 'info');
+      } catch(err) {
+        console.error('Failed to send OTP:', err);
+        showMessage('فشل إرسال رمز التحقق. تحقق من صحة الرقم وحاول مرة أخرى.', 'error');
+      } finally {
+        sendOtpBtn.disabled = false;
+        sendOtpBtn.innerText = 'أرسل رمز التحقق (OTP)';
+      }
+    });
+
+    verifyBtn.addEventListener('click', async () => {
+      const code = document.getElementById('otp').value.trim();
+      const name = document.getElementById('name').value.trim();
+      const phone = lastPhone || document.getElementById('phone').value.trim();
+      const allowSupport = document.getElementById('allowSupport').checked;
+
+      if(!code) { showMessage('أدخل رمز التحقق أولاً.', 'error'); return; }
+
+      verifyBtn.disabled = true;
+      verifyBtn.innerText = 'جارٍ التحقق...';
+
+      try {
+        const result = await confirmationResult.confirm(code);
+        const user = result.user;
+        // حفظ التسجيل في Firestore
+        await db.collection('registrations').add({
+          uid: user.uid || null,
+          name: name,
+          phone: phone,
+          allowSupport: !!allowSupport,
+          createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+          // ملاحظة: لا تحفظ رموز OTP أو بيانات حساسة أخرى
+        });
+        showMessage('تم التسجيل بنجاح. شكرًا لمشاركتك!', 'success');
+        // هنا يمكنك إعادة توجيه المستخدم أو عرض تفاصيل الجائزة
+      } catch(err) {
+        console.error('Verification failed:', err);
+        showMessage('رمز التحقق غير صحيح أو انتهت صلاحيته. حاول إعادة إرسال الرمز.', 'error');
+      } finally {
+        verifyBtn.disabled = false;
+        verifyBtn.innerText = 'تحقق و أكمل التسجيل';
+      }
+    });
+
+    resendBtn.addEventListener('click', async () => {
+      if(!lastPhone) { showMessage('لا يوجد رقم سابق لإعادة الإرسال. أعد المحاولة من البداية.', 'error'); return; }
+      resendBtn.disabled = true; resendBtn.innerText = 'جارٍ الإرسال...';
+      try {
+        // استدعاء reCAPTCHA مرة أخرى ثم إعادة إرسال
+        window.recaptchaVerifier.render().then(async (widgetId) => {
+          const appVerifier = window.recaptchaVerifier;
+          confirmationResult = await auth.signInWithPhoneNumber(lastPhone, appVerifier);
+          showMessage('أعدنا إرسال رمز التحقق.', 'info');
+        });
+      } catch(err) {
+        console.error(err);
+        showMessage('فشل إعادة الإرسال. حاول لاحقًا.', 'error');
+      } finally {
+        resendBtn.disabled = false; resendBtn.innerText = 'إعادة إرسال الرمز';
+      }
+    });
+  </script>
+</body>
+</html>
+# 1. تهيئة مجلد git محلي
+git init
+git add .
+git commit -m "Initial commit"
+
+# 2. اربط المستودع البعيد (استبدل الرابط برابط repo الخاص بك)
+git remote add origin https://github.com/USERNAME/REPO.git
+
+# 3. إنشئ الفرع main ثم ادفع
+git branch -M main
+git push -u origin main
